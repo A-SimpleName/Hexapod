@@ -71,6 +71,10 @@ void main() {
       await tester.tap(find.text('Connect Wi-Fi'));
       await tester.pump();
       expect(find.text('Disconnect Wi-Fi'), findsOneWidget);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyW);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyW);
+      expect(sent, isEmpty);
       await tester.tap(find.text('Stop'));
       await tester.pump();
       expect(sent.single['id'], 'stop');
@@ -84,6 +88,104 @@ void main() {
       expect(find.text('Connect Wi-Fi'), findsOneWidget);
     },
     variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets(
+    'Windows WASD streams movement and stops on release, settings or focus loss',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final packets = <Map<String, dynamic>>[];
+      final originalClient = udpClient;
+      udpClient = UdpHexapodClient('127.0.0.1')
+        ..robotWifiSender = (bytes) async {
+          packets.add(jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>);
+          return true;
+        };
+      addTearDown(() => udpClient = originalClient);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(const MyApp());
+      await tester.pump();
+
+      const w = LogicalKeyboardKey.keyW;
+      const d = LogicalKeyboardKey.keyD;
+
+      void expectMovement(double theta) {
+        final move = Command.fromJson(packets.last) as Move;
+        expect(move.theta, theta);
+        expect(move.gait, WalkGait.tripod);
+        expect(move.stepMs, Move.defaultStepMs);
+        expect(move.liftMm, WalkGait.tripod.defaultLiftMm);
+      }
+
+      Future<void> finishStopBurst() async {
+        await tester.pump(const Duration(milliseconds: 30));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+
+      await tester.sendKeyDownEvent(w);
+      expectMovement(180);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(packets, hasLength(2));
+      expectMovement(180);
+      await tester.sendKeyDownEvent(d);
+      expectMovement(225);
+      await tester.sendKeyUpEvent(w);
+      expectMovement(270);
+      await tester.sendKeyUpEvent(d);
+      expect(packets.last['id'], 'stop');
+      await finishStopBurst();
+      expect(
+        packets.skip(4).map((packet) => packet['id']),
+        List.filled(3, 'stop'),
+      );
+
+      packets.clear();
+      await tester.sendKeyDownEvent(w);
+      await tester.sendKeyUpEvent(w);
+      await tester.sendKeyDownEvent(d);
+      expectMovement(270);
+      final newMovementSequence = packets.last['seq'] as int;
+      await finishStopBurst();
+      final oldStops = packets.where((packet) => packet['id'] == 'stop');
+      expect(oldStops, hasLength(3));
+      expect(
+        oldStops.map((packet) => packet['seq']),
+        everyElement(lessThan(newMovementSequence)),
+      );
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(packets.last['id'], 'stop');
+      await finishStopBurst();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(packets.last['id'], 'stop');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.sendKeyUpEvent(d);
+
+      await tester.sendKeyDownEvent(w);
+      expectMovement(180);
+      await tester.tap(find.byTooltip('Settings'));
+      expect(packets.last['id'], 'stop');
+      await finishStopBurst();
+      await tester.pumpAndSettle();
+      final countInSettings = packets.length;
+      await tester.sendKeyDownEvent(d);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.sendKeyUpEvent(d);
+      expect(packets, hasLength(countInSettings));
+      await tester.sendKeyUpEvent(w);
+      await tester.tap(find.byTooltip('Close Settings'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.sendKeyDownEvent(w);
+      expectMovement(180);
+      await tester.sendKeyUpEvent(w);
+      await finishStopBurst();
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.windows}),
   );
 
   testWidgets('Movement settings and admin limits apply to joystick commands', (

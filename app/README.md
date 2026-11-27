@@ -29,7 +29,9 @@ The [widget tests](test/widget_test.dart) use a mock Android Wi-Fi channel and a
 | [lib/services/send_to_esp.dart](lib/services/send_to_esp.dart) | Encodes commands as UTF-8 JSON, adds packet ordering fields, sends UDP, and provides a repeated Stop send. |
 | [MainActivity.kt](android/app/src/main/kotlin/com/example/app/MainActivity.kt) and [RobotWifi.kt](android/app/src/main/kotlin/com/example/app/RobotWifi.kt) | Handle the `hexapod/wifi` method channel and Android network requests, permissions, and socket binding. |
 
-The joystick sends a direction, step time, and foot lift about every 50 ms while active. Releasing it sends three Stop packets 30 ms apart. The Stop button sends one packet and suppresses further joystick updates until a new drag. Disconnecting through the Android Wi-Fi button sends a Stop burst before releasing the connection.
+The joystick sends a direction, step time, and foot lift about every 50 ms while active. Releasing it sends three Stop packets 30 ms apart. The Stop button suppresses further joystick updates until a new drag. Disconnecting through the Android Wi-Fi button sends a Stop burst before releasing the connection.
+
+On Windows, join **Hexapod-ESP32** in Windows Wi-Fi settings. On the controller screen, hold **W**, **A**, **S**, or **D** to walk forward, left, backward, or right. Hold two adjacent directions to walk diagonally. Keyboard movement uses the selected gait, speed, and lift. Releasing the last movement key, opening Settings, or switching away from the window sends a Stop burst.
 
 **Settings → Admin settings → Enable Bipod** makes Bipod available. Save the admin settings, then choose Bipod in **Settings** and save again. The selected gait resets to Tripod on launch. Speed, lift, and admin limits persist locally. Older installs with a saved `walk_step_ms` use that value for each gait until its own speed is saved.
 

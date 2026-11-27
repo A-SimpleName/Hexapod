@@ -29,10 +29,12 @@ class UdpHexapodClient {
     // optional: _socket!.broadcastEnabled = true;
   }
 
-  Future<bool> sendCommand(Command cmd) async {
+  Future<bool> sendCommand(Command cmd) => _sendCommand(cmd, _nextSequence++);
+
+  Future<bool> _sendCommand(Command cmd, int sequence) async {
     final payload = Map<String, dynamic>.from(cmd.toJson())
       ..['session'] = _sessionId
-      ..['seq'] = _nextSequence++;
+      ..['seq'] = sequence;
     final data = utf8.encode(jsonEncode(payload));
     try {
       final wifiSender = robotWifiSender;
@@ -69,8 +71,12 @@ class UdpHexapodClient {
     int count = 3,
     Duration gap = const Duration(milliseconds: 30),
   }) async {
+    if (count <= 0) return;
+    // A new movement must supersede every retry, even if it starts mid-burst.
+    final firstSequence = _nextSequence;
+    _nextSequence += count;
     for (var i = 0; i < count; i++) {
-      await sendCommand(StopCommand());
+      await _sendCommand(StopCommand(), firstSequence + i);
       if (i < count - 1) {
         await Future<void>.delayed(gap);
       }

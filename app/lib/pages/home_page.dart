@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -28,8 +29,20 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   static const _wifiChannel = MethodChannel('hexapod/wifi');
+  static const _movementInterval = Duration(milliseconds: 50);
+  static final _keyboardDirections = {
+    LogicalKeyboardKey.keyW: const Offset(0, -1),
+    LogicalKeyboardKey.keyA: const Offset(-1, 0),
+    LogicalKeyboardKey.keyS: const Offset(0, 1),
+    LogicalKeyboardKey.keyD: const Offset(1, 0),
+  };
   final _showWifiConnect =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  final _useKeyboard =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+  final _walkKeys = <LogicalKeyboardKey>{};
+  AppLifecycleListener? _keyboardLifecycle;
+  Timer? _keyboardTimer;
   bool _wifiConnected = false;
   bool _wifiBusy = false;
   bool _joystickStopped = false;
@@ -40,6 +53,13 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    if (_useKeyboard) {
+      _keyboardLifecycle = AppLifecycleListener(
+        onStateChange: (state) {
+          if (state != AppLifecycleState.resumed) _stopKeyboard();
+        },
+      );
+    }
     if (_showWifiConnect) {
       _wifiChannel.setMethodCallHandler((call) async {
         if (call.method == 'disconnected' && mounted) {
@@ -53,6 +73,8 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _keyboardLifecycle?.dispose();
+    _stopKeyboard();
     if (_showWifiConnect) {
       _wifiChannel.setMethodCallHandler(null);
       udpClient.robotWifiSender = null;
@@ -103,6 +125,71 @@ class _HomePageState extends State<HomePage> {
   WalkGait get _activeGait =>
       _limits.bipodEnabled ? _movement.gait : WalkGait.tripod;
 
+  void _sendWalk(double x, double y) {
+    final gait = _activeGait;
+    final isBipod = gait == WalkGait.bipod;
+    if (isBipod && x == 0 && y == 0) return;
+
+    udpClient.sendCommand(
+      Move(
+        theta: 360.0 - atan2(x, y) * 180 / pi,
+        stepMs: _limits.limit(
+          gait.stepTimeControl,
+          isBipod ? _movement.bipodStepMs : _movement.tripodStepMs,
+        ),
+        liftMm: _limits.limit(
+          gait.stepHeightControl,
+          isBipod ? _movement.bipodLiftMm : _movement.tripodLiftMm,
+        ),
+        gait: gait,
+      ),
+    );
+  }
+
+  KeyEventResult _onWalkKey(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    if (!_keyboardDirections.containsKey(key) ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
+
+    final changed = switch (event) {
+      KeyDownEvent(synthesized: false) => _walkKeys.add(key),
+      KeyUpEvent() => _walkKeys.remove(key),
+      _ => false,
+    };
+    if (changed) _sendKeyboardWalk();
+    return KeyEventResult.handled;
+  }
+
+  void _sendKeyboardWalk() {
+    var direction = Offset.zero;
+    for (final key in _walkKeys) {
+      direction += _keyboardDirections[key]!;
+    }
+    if (direction == Offset.zero) {
+      _stopKeyboard(clearKeys: false);
+      return;
+    }
+    _joystickStopped = true;
+    _sendWalk(direction.dx, direction.dy);
+    _keyboardTimer ??= Timer.periodic(
+      _movementInterval,
+      (_) => _sendKeyboardWalk(),
+    );
+  }
+
+  bool _stopKeyboard({bool clearKeys = true}) {
+    if (clearKeys) _walkKeys.clear();
+    final timer = _keyboardTimer;
+    if (timer == null) return false;
+    timer.cancel();
+    _keyboardTimer = null;
+    unawaited(udpClient.sendStopBurst());
+    return true;
+  }
+
   Future<void> _saveLimits(MovementLimits limits) async {
     await limits.save();
     if (!mounted) return;
@@ -126,6 +213,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _openSettings() async {
+    _stopKeyboard();
     final settings = await Navigator.push<MovementSettings>(
       context,
       MaterialPageRoute(
@@ -177,7 +265,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final controller = Scaffold(
       appBar: AppBar(
         title: Text(widget.title),
         actions: <Widget>[
@@ -213,7 +301,9 @@ class _HomePageState extends State<HomePage> {
                       child: ElevatedButton(
                         onPressed: () {
                           _joystickStopped = true;
-                          udpClient.sendCommand(StopCommand());
+                          if (!_stopKeyboard()) {
+                            udpClient.sendCommand(StopCommand());
+                          }
                         },
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.red,
@@ -225,14 +315,17 @@ class _HomePageState extends State<HomePage> {
                     SizedBox(
                       height: 56,
                       child: ElevatedButton.icon(
-                        onPressed: () => udpClient.sendCommand(
-                          BobUpDown(
-                            periodMs: _limits.limit(
-                              MotionControl.bobSpeed,
-                              _movement.bobPeriodMs,
+                        onPressed: () {
+                          _stopKeyboard();
+                          udpClient.sendCommand(
+                            BobUpDown(
+                              periodMs: _limits.limit(
+                                MotionControl.bobSpeed,
+                                _movement.bobPeriodMs,
+                              ),
                             ),
-                          ),
-                        ),
+                          );
+                        },
                         icon: const Icon(Icons.height),
                         label: const Text('Bob up/down'),
                       ),
@@ -241,6 +334,7 @@ class _HomePageState extends State<HomePage> {
                     SizedBox(
                       height: 48,
                       child: PopupMenuButton<RotationDirection>(
+                        onOpened: _stopKeyboard,
                         onSelected: (direction) {
                           _joystickStopped = true;
                           udpClient.sendCommand(
@@ -280,37 +374,19 @@ class _HomePageState extends State<HomePage> {
                 height: 260,
                 child: Joystick(
                   mode: JoystickMode.all,
-                  onStickDragStart: () => _joystickStopped = false,
-                  listener: (StickDragDetails details) {
-                    if (_joystickStopped) return;
-                    final gait = _activeGait;
-                    final isBipod = gait == WalkGait.bipod;
-                    if (isBipod && details.x == 0 && details.y == 0) {
-                      return;
-                    }
-                    final theta =
-                        360.0 - atan2(details.x, details.y) * 180 / pi;
-                    udpClient.sendCommand(
-                      Move(
-                        theta: theta,
-                        stepMs: _limits.limit(
-                          gait.stepTimeControl,
-                          isBipod
-                              ? _movement.bipodStepMs
-                              : _movement.tripodStepMs,
-                        ),
-                        liftMm: _limits.limit(
-                          gait.stepHeightControl,
-                          isBipod
-                              ? _movement.bipodLiftMm
-                              : _movement.tripodLiftMm,
-                        ),
-                        gait: gait,
-                      ),
-                    );
+                  onStickDragStart: () {
+                    _stopKeyboard();
+                    _joystickStopped = false;
                   },
-                  period: const Duration(milliseconds: 50),
-                  onStickDragEnd: () => udpClient.sendStopBurst(),
+                  listener: (StickDragDetails details) {
+                    if (!_joystickStopped) {
+                      _sendWalk(details.x, details.y);
+                    }
+                  },
+                  period: _movementInterval,
+                  onStickDragEnd: () {
+                    if (_keyboardTimer == null) udpClient.sendStopBurst();
+                  },
                   stick: JoystickStick(
                     decoration: JoystickStickDecoration(
                       color: Colors.blueAccent,
@@ -329,6 +405,15 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ),
+    );
+    if (!_useKeyboard) return controller;
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _onWalkKey,
+      onFocusChange: (focused) {
+        if (!focused) _stopKeyboard();
+      },
+      child: controller,
     );
   }
 }
