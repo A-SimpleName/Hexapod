@@ -16,6 +16,47 @@ import 'package:app/services/movement_limits.dart';
 import 'package:app/services/send_to_esp.dart';
 
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  const orientation = MethodChannel('hexapod/orientation');
+  final messenger = binding.defaultBinaryMessenger;
+
+  setUp(() {
+    messenger.setMockMethodCallHandler(orientation, (_) async => null);
+  });
+
+  testWidgets(
+    'Phone orientation shows angles in degrees and a sensor error',
+    (tester) async {
+      await tester.pumpWidget(const MyApp());
+      expect(
+        find.text('Phone orientation\nWaiting for readings…'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 2));
+
+      final codec = orientation.codec;
+      final reading = codec.encodeSuccessEnvelope([41.25, -20.0, 3.125]);
+      await messenger.handlePlatformMessage(orientation.name, reading, null);
+      await tester.pump();
+      expect(
+        find.text(
+          'Phone orientation\nPitch -20.00°\nRoll 3.13°\nYaw (rel.) 41.25°',
+        ),
+        findsOneWidget,
+      );
+
+      final unavailable = codec.encodeErrorEnvelope(code: 'unavailable');
+      await messenger.handlePlatformMessage(
+        orientation.name,
+        unavailable,
+        null,
+      );
+      await tester.pump();
+      expect(find.text('Phone orientation\nUnavailable'), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
   testWidgets(
     'Robot Wi-Fi can be retried and routes UDP after joining',
     (WidgetTester tester) async {
@@ -346,12 +387,7 @@ void main() {
     expect(stop['session'], bob['session']);
 
     for (final direction in RotationDirection.values) {
-      await tester.tap(find.text('Rotate'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
-      await tester.tap(find.text('Rotate ${direction.name}'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byTooltip('Rotate ${direction.name}'));
       final rotation = (await tester.runAsync(receiveCommand))!;
       expect(rotation['id'], 'rotate');
       expect(rotation['direction'], direction.wireValue);

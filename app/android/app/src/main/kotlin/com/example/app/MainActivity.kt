@@ -5,10 +5,13 @@ import io.flutter.embedding.engine.FlutterEngine
 
 class MainActivity : FlutterActivity() {
     private var robotWifi: RobotWifi? = null
+    private var phoneOrientation: PhoneOrientation? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        robotWifi = RobotWifi(this, flutterEngine.dartExecutor.binaryMessenger)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        robotWifi = RobotWifi(this, messenger)
+        phoneOrientation = PhoneOrientation(this, messenger)
     }
 
     override fun onRequestPermissionsResult(
@@ -23,6 +26,8 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         robotWifi?.close()
         robotWifi = null
+        phoneOrientation?.close()
+        phoneOrientation = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 }

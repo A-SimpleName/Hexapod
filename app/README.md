@@ -35,6 +35,6 @@ On Windows, join **Hexapod-ESP32** in Windows Wi-Fi settings. On the controller 
 
 **Settings → Admin settings → Enable Bipod** makes Bipod available. Save the admin settings, then choose Bipod in **Settings** and save again. The selected gait resets to Tripod on launch. Speed, lift, and admin limits persist locally. Older installs with a saved `walk_step_ms` use that value for each gait until its own speed is saved.
 
-Select **Rotate → Rotate left** or **Rotate → Rotate right**. Use **Stop** to return to the standing stance. Set **Rotation speed** in **Settings** and save it, then select the turn to apply the new speed. The setting is independent of walking speed and persists across launches. Admin settings can narrow its range.
+Tap **L** or **R** next to the rotation arrows to turn left or right. Use **Stop** to return to the standing stance. Set **Rotation speed** in **Settings** and save it, then select the turn to apply the new speed. The setting is independent of walking speed and persists across launches. Admin settings can narrow its range.
 
 When changing wire command IDs, fields, or movement bounds, check both the Dart definitions and the firmware's [UDP handlers](../Controls/src/hexapod_server.cpp), [timing constants](../Controls/include/movement.h), and [lift ranges](../Controls/src/movement.cpp).

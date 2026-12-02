@@ -11,6 +11,8 @@ import 'package:app/commands/commands.dart';
 import 'package:flutter_joystick/flutter_joystick.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+typedef _Orientation = ({double yaw, double pitch, double roll});
+
 class HomePage extends StatefulWidget {
   final String title;
   final MovementSettings initialMovement;
@@ -29,6 +31,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   static const _wifiChannel = MethodChannel('hexapod/wifi');
+  static const _orientationChannel = EventChannel('hexapod/orientation');
   static const _movementInterval = Duration(milliseconds: 50);
   static final _keyboardDirections = {
     LogicalKeyboardKey.keyW: const Offset(0, -1),
@@ -36,10 +39,21 @@ class _HomePageState extends State<HomePage> {
     LogicalKeyboardKey.keyS: const Offset(0, 1),
     LogicalKeyboardKey.keyD: const Offset(1, 0),
   };
-  final _showWifiConnect =
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  final _isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   final _useKeyboard =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+  late final _orientationEvents = _orientationChannel
+      .receiveBroadcastStream()
+      .map<_Orientation>(
+        (data) => switch (data) {
+          [double yaw, double pitch, double roll] => (
+            yaw: yaw,
+            pitch: pitch,
+            roll: roll,
+          ),
+          _ => throw const FormatException('Expected yaw, pitch and roll.'),
+        },
+      );
   final _walkKeys = <LogicalKeyboardKey>{};
   AppLifecycleListener? _keyboardLifecycle;
   Timer? _keyboardTimer;
@@ -60,7 +74,7 @@ class _HomePageState extends State<HomePage> {
         },
       );
     }
-    if (_showWifiConnect) {
+    if (_isAndroid) {
       _wifiChannel.setMethodCallHandler((call) async {
         if (call.method == 'disconnected' && mounted) {
           udpClient.robotWifiSender = null;
@@ -75,7 +89,7 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _keyboardLifecycle?.dispose();
     _stopKeyboard();
-    if (_showWifiConnect) {
+    if (_isAndroid) {
       _wifiChannel.setMethodCallHandler(null);
       udpClient.robotWifiSender = null;
     }
@@ -269,7 +283,7 @@ class _HomePageState extends State<HomePage> {
       appBar: AppBar(
         title: Text(widget.title),
         actions: <Widget>[
-          if (_showWifiConnect)
+          if (_isAndroid)
             TextButton.icon(
               onPressed: _wifiBusy ? null : _toggleRobotWifi,
               icon: Icon(_wifiConnected ? Icons.wifi : Icons.wifi_off),
@@ -333,42 +347,55 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(height: 8),
                     SizedBox(
                       height: 48,
-                      child: PopupMenuButton<RotationDirection>(
-                        onOpened: _stopKeyboard,
-                        onSelected: (direction) {
-                          _joystickStopped = true;
-                          udpClient.sendCommand(
-                            Rotate(
-                              direction: direction,
-                              stepMs: _limits.limit(
-                                MotionControl.rotateSpeed,
-                                _movement.rotateStepMs,
+                      child: Row(
+                        spacing: 8,
+                        children: [
+                          for (final direction in RotationDirection.values)
+                            Expanded(
+                              child: Tooltip(
+                                message: 'Rotate ${direction.name}',
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                  ),
+                                  onPressed: () {
+                                    _stopKeyboard();
+                                    _joystickStopped = true;
+                                    udpClient.sendCommand(
+                                      Rotate(
+                                        direction: direction,
+                                        stepMs: _limits.limit(
+                                          MotionControl.rotateSpeed,
+                                          _movement.rotateStepMs,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  icon: Icon(
+                                    direction == RotationDirection.left
+                                        ? Icons.rotate_left
+                                        : Icons.rotate_right,
+                                  ),
+                                  label: Text(
+                                    direction == RotationDirection.left
+                                        ? 'L'
+                                        : 'R',
+                                  ),
+                                ),
                               ),
                             ),
-                          );
-                        },
-                        itemBuilder: (context) => [
-                          for (final direction in RotationDirection.values)
-                            PopupMenuItem(
-                              value: direction,
-                              child: Text('Rotate ${direction.name}'),
-                            ),
                         ],
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.rotate_right),
-                            SizedBox(width: 8),
-                            Text('Rotate'),
-                            Icon(Icons.arrow_drop_down),
-                          ],
-                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-              const Spacer(),
+              if (_isAndroid)
+                Expanded(child: _OrientationReadout(stream: _orientationEvents))
+              else
+                const Spacer(),
               SizedBox(
                 width: 260,
                 height: 260,
@@ -414,6 +441,46 @@ class _HomePageState extends State<HomePage> {
         if (!focused) _stopKeyboard();
       },
       child: controller,
+    );
+  }
+}
+
+class _OrientationReadout extends StatelessWidget {
+  const _OrientationReadout({required this.stream});
+
+  final Stream<_Orientation> stream;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: SizedBox(
+              width: 144,
+              child: StreamBuilder<_Orientation>(
+                stream: stream,
+                builder: (context, snapshot) {
+                  final status = switch (snapshot) {
+                    AsyncSnapshot(hasError: true) ||
+                    AsyncSnapshot(
+                      connectionState: ConnectionState.done,
+                    ) => 'Unavailable',
+                    AsyncSnapshot(data: final _Orientation reading) =>
+                      'Pitch ${reading.pitch.toStringAsFixed(2)}°\n'
+                          'Roll ${reading.roll.toStringAsFixed(2)}°\n'
+                          'Yaw (rel.) ${reading.yaw.toStringAsFixed(2)}°',
+                    _ => 'Waiting for readings…',
+                  };
+                  return Text('Phone orientation\n$status');
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
