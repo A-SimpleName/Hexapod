@@ -35,7 +35,7 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
 
       final codec = orientation.codec;
-      final reading = codec.encodeSuccessEnvelope([41.25, -20.0, 3.125]);
+      final reading = codec.encodeSuccessEnvelope([41.25, -20.0, 3.125, 1]);
       await messenger.handlePlatformMessage(orientation.name, reading, null);
       await tester.pump();
       expect(
@@ -53,6 +53,92 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Phone orientation\nUnavailable'), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets(
+    'Tilt steering maps the active range, stops at neutral and yields to the joystick',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final originalClient = udpClient;
+      final packets = <Map<String, dynamic>>[];
+      udpClient = UdpHexapodClient('127.0.0.1')
+        ..robotWifiSender = (bytes) async {
+          packets.add(jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>);
+          return true;
+        };
+      addTearDown(() => udpClient = originalClient);
+
+      Future<void> orient(double pitch, double roll) async {
+        await messenger.handlePlatformMessage(
+          orientation.name,
+          orientation.codec.encodeSuccessEnvelope([0.0, pitch, roll, 1]),
+          null,
+        );
+        await tester.pump();
+      }
+
+      Future<void> finishStopBurst() async {
+        await tester.pump(const Duration(milliseconds: 30));
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(
+          packets.reversed.take(3).map((p) => p['id']),
+          List.filled(3, 'stop'),
+        );
+      }
+
+      final tiltSwitch = find.byType(SwitchListTile);
+      await tester.pumpWidget(const MyApp());
+      await tester.pump(const Duration(seconds: 2));
+      expect(tester.widget<SwitchListTile>(tiltSwitch).onChanged, isNull);
+      await orient(2.0, 3.0);
+      await tester.tap(find.text('Tilt steering'));
+      await tester.pump();
+      await orient(2.0, 3.0);
+      await orient(6.9, 8.0);
+      expect(packets, isEmpty);
+
+      await orient(17.0, 13.0);
+      expect(packets.last['theta'], closeTo(206.565, 0.001));
+      expect(packets.last['step_ms'], Move.defaultStepMs);
+      await orient(17.0, 38.0);
+      expect(packets.last['theta'], closeTo(243.435, 0.001));
+      await orient(2.0, 3.0);
+      await finishStopBurst();
+      expect(tester.widget<SwitchListTile>(tiltSwitch).value, isTrue);
+      final stoppedCount = packets.length;
+      await orient(2.0, 3.0);
+      expect(packets, hasLength(stoppedCount));
+
+      await orient(2.0, 13.0);
+      expect(packets.last['theta'], 270.0);
+      final drag = await tester.startGesture(
+        tester.getCenter(find.byType(Joystick)),
+      );
+      await drag.moveBy(const Offset(-40, 0));
+      await tester.pump(const Duration(milliseconds: 55));
+      expect(packets.last['theta'], 450.0);
+      expect(tester.widget<SwitchListTile>(tiltSwitch).value, isFalse);
+      final joystickCount = packets.length;
+      await orient(20.0, 3.0);
+      expect(packets, hasLength(joystickCount));
+      await drag.up();
+      await tester.pump();
+      await finishStopBurst();
+
+      await tester.tap(find.text('Tilt steering'));
+      await tester.pump();
+      await orient(2.0, 3.0);
+      await orient(20.0, 3.0);
+      expect(packets.last['theta'], 180.0);
+      await tester.pump(const Duration(milliseconds: 300));
+      await finishStopBurst();
+      expect(tester.widget<SwitchListTile>(tiltSwitch).value, isFalse);
     },
     variant: const TargetPlatformVariant({TargetPlatform.android}),
   );

@@ -26,7 +26,7 @@ internal class PhoneOrientation(
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
         val sensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-        if (sensor == null || !sensorManager.registerListener(this, sensor, 100_000)) {
+        if (sensor == null || !sensorManager.registerListener(this, sensor, 50_000)) {
             events.error("unavailable", "Game rotation vector sensor unavailable.", null)
             events.endOfStream()
             return
@@ -37,7 +37,8 @@ internal class PhoneOrientation(
     override fun onSensorChanged(event: SensorEvent) {
         val events = sink ?: return
         SensorManager.getRotationMatrixFromVector(deviceMatrix, event.values)
-        val (xAxis, yAxis) = when (activity.window.decorView.display?.rotation) {
+        val rotation = activity.window.decorView.display?.rotation ?: Surface.ROTATION_0
+        val (xAxis, yAxis) = when (rotation) {
             Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
             Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
             Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
@@ -45,7 +46,12 @@ internal class PhoneOrientation(
         }
         SensorManager.remapCoordinateSystem(deviceMatrix, xAxis, yAxis, screenMatrix)
         SensorManager.getOrientation(screenMatrix, angles)
-        events.success(angles.map { Math.toDegrees(it.toDouble()) })
+        events.success(listOf(
+            Math.toDegrees(angles[0].toDouble()),
+            Math.toDegrees(angles[1].toDouble()),
+            Math.toDegrees(angles[2].toDouble()),
+            rotation
+        ))
     }
 
     override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
