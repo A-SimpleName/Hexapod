@@ -13,6 +13,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:app/commands/commands.dart';
 import 'package:app/main.dart';
 import 'package:app/services/movement_limits.dart';
+import 'package:app/services/movement_settings.dart';
 import 'package:app/services/send_to_esp.dart';
 
 void main() {
@@ -27,7 +28,7 @@ void main() {
   testWidgets(
     'Phone orientation shows angles in degrees and a sensor error',
     (tester) async {
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(client: UdpHexapodClient('127.0.0.1')));
       expect(
         find.text('Phone orientation\nWaiting for readings…'),
         findsOneWidget,
@@ -65,14 +66,12 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final originalClient = udpClient;
       final packets = <Map<String, dynamic>>[];
-      udpClient = UdpHexapodClient('127.0.0.1')
+      final client = UdpHexapodClient('127.0.0.1')
         ..robotWifiSender = (bytes) async {
           packets.add(jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>);
           return true;
         };
-      addTearDown(() => udpClient = originalClient);
 
       Future<void> orient(double pitch, double roll) async {
         await messenger.handlePlatformMessage(
@@ -93,7 +92,7 @@ void main() {
       }
 
       final tiltSwitch = find.byType(SwitchListTile);
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(client: client));
       await tester.pump(const Duration(seconds: 2));
       expect(tester.widget<SwitchListTile>(tiltSwitch).onChanged, isNull);
       await orient(2.0, 3.0);
@@ -144,7 +143,7 @@ void main() {
   );
 
   testWidgets(
-    'Robot Wi-Fi can be retried and routes UDP after joining',
+    'Robot Wi-Fi retries, routes UDP, and clears the route on disconnect',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(800, 400);
       tester.view.devicePixelRatio = 1;
@@ -153,6 +152,7 @@ void main() {
 
       const channel = MethodChannel('hexapod/wifi');
       final messenger = tester.binding.defaultBinaryMessenger;
+      final client = UdpHexapodClient('192.168.4.1');
       final sent = <Map<String, dynamic>>[];
       var connectionAttempts = 0;
       var disconnected = false;
@@ -160,7 +160,7 @@ void main() {
         switch (call.method) {
           case 'connect':
             expect(call.arguments, {
-              'host': udpClient.espIp.address,
+              'host': client.espIp.address,
               'port': 4210,
             });
             if (++connectionAttempts == 1) {
@@ -169,6 +169,7 @@ void main() {
                 message: 'Wi-Fi permission is needed to connect to the robot.',
               );
             }
+            disconnected = false;
             return null;
           case 'send':
             sent.add(
@@ -186,7 +187,7 @@ void main() {
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(client: client));
       await tester.pump(const Duration(seconds: 2));
       await tester.tap(find.text('Connect Wi-Fi'));
       await tester.pump();
@@ -213,6 +214,18 @@ void main() {
       expect(sent.map((packet) => packet['id']), List.filled(4, 'stop'));
       expect(disconnected, isTrue);
       expect(find.text('Connect Wi-Fi'), findsOneWidget);
+
+      await tester.tap(find.text('Connect Wi-Fi'));
+      await tester.pump();
+      expect(client.robotWifiSender, isNotNull);
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('disconnected')),
+        null,
+      );
+      await tester.pump();
+      expect(client.robotWifiSender, isNull);
+      expect(find.text('Connect Wi-Fi'), findsOneWidget);
     },
     variant: const TargetPlatformVariant({TargetPlatform.android}),
   );
@@ -226,15 +239,13 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       final packets = <Map<String, dynamic>>[];
-      final originalClient = udpClient;
-      udpClient = UdpHexapodClient('127.0.0.1')
+      final client = UdpHexapodClient('127.0.0.1')
         ..robotWifiSender = (bytes) async {
           packets.add(jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>);
           return true;
         };
-      addTearDown(() => udpClient = originalClient);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpWidget(const MyApp());
+      await tester.pumpWidget(MyApp(client: client));
       await tester.pump();
 
       const w = LogicalKeyboardKey.keyW;
@@ -334,7 +345,7 @@ void main() {
     late StreamController<Map<String, dynamic>> payloads;
     late StreamSubscription<RawSocketEvent> subscription;
     late StreamIterator<Map<String, dynamic>> commands;
-    final originalClient = udpClient;
+    late UdpHexapodClient client;
     await tester.runAsync(() async {
       receiver = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
       payloads = StreamController<Map<String, dynamic>>();
@@ -349,13 +360,12 @@ void main() {
         }
       });
       commands = StreamIterator(payloads.stream);
-      udpClient = UdpHexapodClient('127.0.0.1', espPort: receiver.port);
-      await udpClient.start();
+      client = UdpHexapodClient('127.0.0.1', espPort: receiver.port);
+      await client.start();
     });
     addTearDown(
       () => tester.runAsync(() async {
-        udpClient.dispose();
-        udpClient = originalClient;
+        client.dispose();
         await commands.cancel();
         await subscription.cancel();
         receiver.close();
@@ -377,7 +387,9 @@ void main() {
     expect(initialMovement.rotateStepMs, Rotate.defaultStepMs);
     expect(initialMovement.tripodLiftMm, WalkGait.tripod.defaultLiftMm);
     expect(initialMovement.bipodLiftMm, WalkGait.bipod.defaultLiftMm);
-    await tester.pumpWidget(MyApp(initialMovement: initialMovement));
+    await tester.pumpWidget(
+      MyApp(client: client, initialMovement: initialMovement),
+    );
     await tester.pump(const Duration(seconds: 2));
     await tester.tap(find.text('Bob up/down'));
     final bob = (await tester.runAsync(receiveCommand))!;
@@ -450,7 +462,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(
-      await SharedPreferencesAsync().getInt(bobPeriodPreferenceKey),
+      await SharedPreferencesAsync().getInt('bob_period_ms'),
       BobUpDown.minPeriodMs,
     );
     final reloadedMovement = await loadMovementSettings();

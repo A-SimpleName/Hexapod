@@ -3,17 +3,8 @@ import 'dart:math';
 import 'package:app/commands/commands.dart';
 import 'package:app/pages/admin_settings.dart';
 import 'package:app/services/movement_limits.dart';
+import 'package:app/services/movement_settings.dart';
 import 'package:flutter/material.dart';
-
-typedef MovementSettings = ({
-  int bobPeriodMs,
-  int rotateStepMs,
-  int tripodStepMs,
-  int bipodStepMs,
-  int tripodLiftMm,
-  int bipodLiftMm,
-  WalkGait gait,
-});
 
 class SettingsPage extends StatefulWidget {
   final MovementSettings initialSettings;
